@@ -1,0 +1,28 @@
+package com.battery.widget;
+
+/**
+ * 电池信息数据模型
+ */
+public class BatteryInfo {
+    /** 电量百分比 0-100 */
+    public int level = -1;
+    
+    /** 是否正在充电 */
+    public boolean charging = false;
+    
+    /** 蓝牙设备是否已连接 */
+    public boolean connected = false;
+    
+    /** 蓝牙设备名称 */
+    public String deviceName = "";
+    
+    /** 蓝牙设备地址 */
+    public String deviceAddress = "";
+
+    public BatteryInfo() {}
+
+    public BatteryInfo(int level, boolean charging) {
+        this.level = level;
+        this.charging = charging;
+    }
+}

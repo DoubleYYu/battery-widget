@@ -1,0 +1,184 @@
+package com.battery.widget;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.Service;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.os.BatteryManager;
+import android.os.Build;
+import android.os.IBinder;
+import android.util.Log;
+
+/**
+ * 电池更新前台服务
+ * 
+ * 核心功能: 精确监听电池电量变化 (每1%变化触发更新)
+ * 
+ * 为什么需要前台服务:
+ * - Android 8.0+ 限制后台隐式广播接收
+ * - ACTION_BATTERY_CHANGED 是粘性广播，必须通过代码动态注册
+ * - 前台服务确保注册的 BroadcastReceiver 能持续接收电量变化
+ * 
+ * 电量数据读取:
+ * - 全部在本地完成，通过 BatteryManager 系统API
+ * - 不涉及任何网络请求
+ * 
+ * 遵循澎湃OS3小部件刷新机制规范:
+ * - 系统会智能调整刷新频率
+ * - 本服务专注于电量变化的精确捕获
+ */
+public class BatteryUpdateService extends Service {
+
+    private static final String TAG = "BatteryUpdateSvc";
+    private static final String CHANNEL_ID = "battery_widget_channel";
+    private static final int NOTIFICATION_ID = 1001;
+
+    private BatteryReceiver batteryReceiver;
+    private int lastPhoneLevel = -1;
+    private int lastBtLevel = -1;
+
+    /**
+     * 电池变化广播接收器
+     * 精确到每1%变化触发小部件更新
+     */
+    private class BatteryReceiver extends BroadcastReceiver {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null) return;
+
+            // 从 BatteryManager 获取精确电量
+            BatteryManager bm = (BatteryManager) getSystemService(Context.BATTERY_SERVICE);
+            if (bm == null) return;
+
+            int currentLevel = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+            if (currentLevel == Integer.MIN_VALUE) return;
+
+            // 只在电量真正变化时更新 (精确到1%)
+            if (currentLevel != lastPhoneLevel) {
+                lastPhoneLevel = currentLevel;
+                Log.d(TAG, "Battery level changed: " + currentLevel + "%");
+                BatteryWidgetProvider.updateAllWidgets(context);
+            }
+        }
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        createNotificationChannel();
+        startForeground(NOTIFICATION_ID, buildNotification());
+        registerBatteryReceiver();
+        Log.d(TAG, "Battery update service started");
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        return START_STICKY; // 被杀死后自动重启
+    }
+
+    @Override
+    public void onDestroy() {
+        super.onDestroy();
+        unregisterBatteryReceiver();
+        Log.d(TAG, "Battery update service stopped");
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    /**
+     * 动态注册电池变化广播
+     * ACTION_BATTERY_CHANGED 只能通过代码注册，不能在 manifest 中声明
+     */
+    private void registerBatteryReceiver() {
+        if (batteryReceiver != null) return;
+
+        batteryReceiver = new BatteryReceiver();
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(Intent.ACTION_BATTERY_CHANGED);
+        filter.addAction(Intent.ACTION_BATTERY_LOW);
+        filter.addAction(Intent.ACTION_BATTERY_OKAY);
+        filter.addAction(Intent.ACTION_POWER_CONNECTED);
+        filter.addAction(Intent.ACTION_POWER_DISCONNECTED);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(batteryReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(batteryReceiver, filter);
+        }
+    }
+
+    private void unregisterBatteryReceiver() {
+        if (batteryReceiver != null) {
+            try {
+                unregisterReceiver(batteryReceiver);
+            } catch (Exception ignored) {}
+            batteryReceiver = null;
+        }
+    }
+
+    /**
+     * 创建通知渠道 (Android 8.0+ 要求)
+     */
+    private void createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel channel = new NotificationChannel(
+                CHANNEL_ID,
+                "电量小部件更新",
+                NotificationManager.IMPORTANCE_LOW
+            );
+            channel.setDescription("用于保持电量小部件实时更新");
+            channel.setShowBadge(false);
+
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager != null) {
+                manager.createNotificationChannel(channel);
+            }
+        }
+    }
+
+    private Notification buildNotification() {
+        Notification.Builder builder;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            builder = new Notification.Builder(this, CHANNEL_ID);
+        } else {
+            builder = new Notification.Builder(this);
+        }
+        return builder
+            .setContentTitle("电量小部件")
+            .setContentText("正在实时监测电量变化")
+            .setSmallIcon(android.R.drawable.ic_menu_battery)
+            .setOngoing(true)
+            .build();
+    }
+
+    /**
+     * 启动服务
+     */
+    public static void start(Context context) {
+        Intent intent = new Intent(context, BatteryUpdateService.class);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent);
+            } else {
+                context.startService(intent);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to start service", e);
+        }
+    }
+
+    /**
+     * 停止服务
+     */
+    public static void stop(Context context) {
+        Intent intent = new Intent(context, BatteryUpdateService.class);
+        context.stopService(intent);
+    }
+}

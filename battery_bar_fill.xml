@@ -1,0 +1,121 @@
+package com.battery.widget;
+
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothManager;
+import android.bluetooth.BluetoothProfile;
+import android.content.Context;
+import android.os.BatteryManager;
+import android.os.Build;
+import android.util.Log;
+
+import java.lang.reflect.Method;
+import java.util.Set;
+
+/**
+ * 电池数据读取工具类
+ * 
+ * 数据来源均为本地系统API，无需网络:
+ * - 本机电池: BatteryManager (精确到1%)
+ * - 蓝牙设备: BluetoothDevice.getBatteryLevel() (API 31+)
+ *              或通过反射获取 (兼容方案)
+ */
+public class BatteryHelper {
+
+    private static final String TAG = "BatteryHelper";
+
+    /**
+     * 获取本机电池信息
+     * 使用 BatteryManager 精确获取电量百分比
+     */
+    public static BatteryInfo getPhoneBattery(Context context) {
+        BatteryInfo info = new BatteryInfo();
+
+        BatteryManager bm = (BatteryManager) context.getSystemService(Context.BATTERY_SERVICE);
+        if (bm != null) {
+            // 精确获取电量百分比 - 每1%变化都会被捕获
+            int level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+            if (level != Integer.MIN_VALUE) {
+                info.level = level;
+            }
+
+            // 获取充电状态
+            int status = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_STATUS);
+            info.charging = (status == BatteryManager.BATTERY_STATUS_CHARGING
+                    || status == BatteryManager.BATTERY_STATUS_FULL);
+        }
+
+        return info;
+    }
+
+    /**
+     * 获取已连接蓝牙设备的电池信息
+     * 
+     * 优先使用 Android 12+ (API 31) 原生 getBatteryLevel()
+     * 降级方案: 通过 BluetoothBatteryReceiver 或反射获取
+     */
+    public static BatteryInfo getBluetoothBattery(Context context) {
+        BatteryInfo info = new BatteryInfo();
+        info.connected = false;
+
+        try {
+            BluetoothManager btManager = (BluetoothManager)
+                    context.getSystemService(Context.BLUETOOTH_SERVICE);
+            if (btManager == null) return info;
+
+            BluetoothAdapter adapter = btManager.getAdapter();
+            if (adapter == null || !adapter.isEnabled()) return info;
+
+            // 获取已配对设备
+            Set<BluetoothDevice> bondedDevices = adapter.getBondedDevices();
+            if (bondedDevices == null || bondedDevices.isEmpty()) return info;
+
+            for (BluetoothDevice device : bondedDevices) {
+                if (device == null) continue;
+
+                // 检查设备连接状态
+                int connectionState = btManager.getConnectionState(device,
+                        BluetoothProfile.GATT);
+                if (connectionState != BluetoothProfile.STATE_CONNECTED) continue;
+
+                // 找到已连接设备
+                info.connected = true;
+                info.deviceName = device.getName() != null ? device.getName() : "蓝牙设备";
+                info.deviceAddress = device.getAddress();
+
+                // 获取蓝牙设备电量
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    // Android 12+ 原生 API
+                    int batteryLevel = device.getBatteryLevel();
+                    if (batteryLevel != -1) {
+                        info.level = batteryLevel;
+                    }
+                } else {
+                    // 旧版本: 通过反射尝试获取
+                    info.level = getBatteryLevelReflection(device);
+                }
+
+                // 只取第一个已连接设备
+                if (info.connected) break;
+            }
+        } catch (SecurityException e) {
+            Log.w(TAG, "Bluetooth permission not granted", e);
+        } catch (Exception e) {
+            Log.w(TAG, "Error getting bluetooth battery", e);
+        }
+
+        return info;
+    }
+
+    /**
+     * 通过反射获取蓝牙设备电量 (兼容方案)
+     */
+    private static int getBatteryLevelReflection(BluetoothDevice device) {
+        try {
+            Method method = device.getClass().getMethod("getBatteryLevel");
+            return (int) method.invoke(device);
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+}
